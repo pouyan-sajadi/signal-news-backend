@@ -1,105 +1,72 @@
-# Signal App Backend (FastAPI)
+# HeySignal backend
 
-This directory contains the FastAPI backend for the Signal news processing application. It runs report jobs, talks to SerpAPI and an OpenAI-compatible LLM gateway, serves report progress and results, and manages user data via Supabase.
+The FastAPI service runs on Render. It handles on-demand news reports and saved history, and serves the latest daily dashboard snapshot. The [React frontend](https://github.com/pouyan-sajadi/signal-news-frontend) calls this API. The [Pulse fetcher](https://github.com/pouyan-sajadi/tech_pulse_fetcher) publishes daily snapshots to Supabase.
 
-## Features
+## How Create a report works
 
-*   **News Processing Engine:**
-    *   **HTTP API:** Starts processing with `POST /process_news`. The frontend can read progress and retrieve the result with `GET /report-jobs/{job_id}`, including after reconnecting.
-    *   **WebSocket compatibility:** Older clients can still receive live updates at `/ws/status/{job_id}`.
-    *   **Agent-based Processing:** Utilizes AI agents for search query refinement, source profiling, diversity selection, debate synthesis, and creative editing.
-*   **User and Report Data Management:**
-    *   **Authentication:** Manages user authentication using Supabase.
-    *   **Persistent Report History:** Integrates with Supabase to store and retrieve user-specific generated reports.
-    *   **History API:** Provides endpoints to get, save, and delete user report history (`/api/history`).
-    *   **Report Retrieval:** Allows fetching a single report by its job ID (`/reports/{job_id}`).
-*   **Dashboard Data:**
-    *   **Daily News Dashboard API:** Exposes a `/api/tech-pulse/latest` endpoint to fetch aggregated data for the daily news dashboard.
-*   **Secret Management:** Securely loads API keys and database URLs from environment variables (supports `.env` for local development).
+[The report runner](app/core/process.py) coordinates the steps below. Its prompts use the requested focus, depth, and tone.
 
-## Security: Defense in Depth with RLS
+1. **Refine the query.** The model turns the input into news search terms. If the refiner finds no searchable subject, the job returns `invalid_topic` before contacting SerpAPI.
+2. **Retrieve articles.** [News retrieval](app/core/utils.py) searches Google News through [SerpAPI](app/providers/serpapi_news.py). If the primary search succeeds with fewer than three readable articles, it tries Google’s News tab once. It deduplicates URLs, keeps only articles with extractable text, and caps the result at 15 articles. The search and extraction stages together have a 55-second budget.
+3. **Profile and select sources.** [Source selection](app/core/source_selection.py) validates model output against [typed schemas](app/agents/schemas.py) and matches records to retrieved article IDs. The writer receives the original selected articles and URLs in retrieval order. The job stops if none of the selected IDs match.
+4. **Synthesize and edit.** The model drafts a report from those articles, then edits it with the chosen tone. [Citation validation](app/core/citations.py) requires the draft to link to selected articles and the edit to preserve the same set of citation URLs.
 
-This backend implements a robust "defense in depth" security model using Supabase's Row Level Security (RLS).
+A successful path makes five application-level requests through the [OpenAI-compatible gateway client](app/providers/llm_client.py). LangChain Core renders the profiler and selector [prompt templates](app/agents/prompts.py). The Python runner controls stage order and reports progress in five stages because query refinement and retrieval share the `search` stage.
 
-*   **RLS Policies:** All tables containing user-specific data (e.g., `user_report_history`) are protected by RLS policies. These policies are the single source of truth for data access rules, ensuring that users can only read, write, and delete their own data.
-*   **User Impersonation:** API endpoints that access user-specific data are designed to impersonate the end-user. The user's JWT is forwarded to the database with each request, allowing the RLS policies to be correctly and securely enforced based on the user's identity (`auth.uid()`).
+## API and job lifecycle
 
-This approach ensures that even if there were a bug in the application logic, the database itself would prevent any unauthorized data access.
+| Method and path | Purpose |
+| --- | --- |
+| `POST /process_news` | Accepts `topic` and `user_preferences` and returns a `job_id`. |
+| `GET /report-jobs/{job_id}` | Polls the current stage, completed report, or failure code. |
+| `WS /ws/status/{job_id}` | Sends progress to older clients. |
+| `GET /api/history` and `POST /api/history` | List and save signed-in report history. |
+| `DELETE /api/history/{job_id}` | Deletes a signed-in user’s saved report. |
+| `GET /reports/{job_id}` | Reads a signed-in user’s saved report. |
+| `GET /api/tech-pulse/latest` | Returns the newest Supabase snapshot as `created_at` and `pulse_data`. |
 
-## API Endpoints
+The job runner allows 15 minutes per report and retains its latest state for one hour after it ends. Polling can resume after a tab switch or a reload in the same tab. The [Render start command](Procfile) uses one worker because active jobs and temporary results live in process memory. A restart clears those jobs. Saved reports are stored separately.
 
-*   `POST /process_news`: Starts the news report generation process.
-*   `GET /report-jobs/{job_id}`: Returns the latest progress, the finished report, or a short failure code for the frontend.
-*   `WS /ws/status/{job_id}`: Real-time progress updates for a generation job.
-*   `POST /api/history`: Saves a new report to the user's history (requires authentication).
-*   `GET /api/history`: Retrieves the authenticated user's report history.
-*   `DELETE /api/history/{job_id}`: Deletes a specific report from the user's history (requires authentication).
-*   `GET /reports/{job_id}`: Retrieves a single, specific report by its job ID.
-*   `GET /api/tech-pulse/latest`: Fetches the latest data for the "Tech Pulse" dashboard.
+Status responses use the stages `search`, `profiling`, `selection`, `synthesis`, and `editing`. A failure returns a code the frontend can turn into reader-facing copy, such as `invalid_topic`, `no_articles`, `timed_out`, or `unavailable`. An unknown or expired job ID returns HTTP 404. [API implementation](backend_app.py)
 
-The deployed service runs one worker. It keeps report job state in memory for one hour after completion, so a worker restart ends unfinished jobs and clears these temporary results. Reports already saved to history use the existing Supabase storage.
+## Run locally
 
-## Setup and Installation
+From the repo root, use Python 3.12 and a fresh virtual environment.
 
-1.  **Navigate to the backend directory:**
-    ```bash
-    cd signal-app-backend
-    ```
-
-2.  **Create and activate a Python virtual environment:**
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-
-3.  **Install dependencies:**
-    ```bash
-    pip install -r requirements.txt
-    ```
-
-4.  **Set up Supabase:**
-    This project uses Supabase for its database and authentication. You will need to have a Supabase project set up. The backend automatically handles table creation if they don't exist.
-
-5.  **Configure API Keys and Environment Variables:**
-    Create a `.env` file in the `signal-app-backend` directory and add the following:
-    ```
-    LLM_API_KEY="your_cheaperinference_or_omniroute_api_key"
-    LLM_BASE_URL="https://your-provider.example/v1"
-    LLM_MODEL="your-provider-model-name"
-    SERPAPI_API_KEY="your_serpapi_key_here"
-    SUPABASE_URL="your_supabase_project_url"
-    SUPABASE_SERVICE_ROLE_KEY="your_supabase_service_role_key"
-    ```
-
-    `LLM_BASE_URL` must point to an OpenAI-compatible gateway that exposes `/chat/completions`. You can use CheaperInference, OmniRoute, or another compatible gateway. The backend does not fall back to an OpenAI API key; all LLM traffic uses the configured gateway and its routing/fallback strategy.
-
-## Running the Backend
-
-To start the FastAPI server:
-
-```bash
-# Make sure you are in the signal-app-backend directory
-cd signal-app-backend
-# Activate your virtual environment if not already active
-source venv/bin/activate
-# Run the Uvicorn server
-uvicorn backend_app:app --host 0.0.0.0 --port 8000 --reload
+```sh
+python3.12 -m venv env
+source env/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-The backend will run on `http://127.0.0.1:8000`. The `--reload` flag is recommended for development to automatically apply code changes.
+Create a `.env` file in the repository root.
 
-## Project Structure
+```dotenv
+LLM_API_KEY=your-gateway-key
+LLM_BASE_URL=https://your-provider.example/v1
+LLM_MODEL=your-model-name
+SERPAPI_API_KEY=your-serpapi-key
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=your-server-only-key
+CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+```
 
-*   `backend_app.py`: Main FastAPI application file. Defines all API and WebSocket endpoints, and handles Supabase integration.
-*   `app/`: Contains the core logic of the application.
-    *   `__init__.py`: Initializes the `app` package.
-    *   `config.py`: Configuration settings, including secret loading and LLM gateway configuration.
-    *   `agents/`: Contains provider-independent definitions and prompts for the processing agents.
-    *   `providers/`: Contains the async adapter for OpenAI-compatible LLM gateways.
-    *   `core/`: Contains the core application modules.
-        *   `process.py`: Runs the news workflow and publishes progress and results for each report.
-        *   `logger.py`: Configures application-wide logging.
-        *   `utils.py`: Utility functions used across the application.
-*   `requirements.txt`: A list of all Python dependencies required for the backend.
-*   `.env`: (Locally created) File for storing environment variables securely.
-*   `venv/`: (Locally created) Directory for the Python virtual environment.
+The gateway must support `/chat/completions`. Set `CORS_ORIGINS` to the frontend’s exact origin in production. Keep the Supabase service-role key on the server.
+
+Provision the `tech_pulses` and `user_report_history` tables in your Supabase project before using the snapshot and history routes. The history endpoints forward the signed-in user’s bearer token to Supabase. Configure row-level security on `user_report_history` so each user can read, insert, and delete their own rows.
+
+```sh
+python -m uvicorn backend_app:app --host 127.0.0.1 --port 8000 --reload
+```
+
+## Tests and evaluations
+
+Run these commands from the repository root. They use fixtures or simulated providers by default.
+
+```sh
+python -m unittest discover -s tests -v
+python -m evals.news_search
+python -m evals.bus_fare
+```
+
+[The news search evaluation](evals/news_search.py) compares the two SerpAPI discovery paths on the same topics. [The bus fare evaluation](evals/bus_fare.py) compares profiling and selection prompts against the same article set. Each evaluation accepts `--live` to use the configured provider and may incur API usage.
