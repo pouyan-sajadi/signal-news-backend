@@ -13,8 +13,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
-from supabase import Client, create_client
-from supabase_auth.errors import AuthApiError
+from supabase import AuthApiError, Client, create_client
 
 from app.core.logger import logger
 
