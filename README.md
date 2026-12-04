@@ -17,17 +17,27 @@ A successful path makes five application-level requests through the [OpenAI-comp
 
 | Method and path | Purpose |
 | --- | --- |
-| `POST /process_news` | Accepts `topic` and `user_preferences` and returns a `job_id`. |
+| `POST /process_news` | Accepts `topic` and `user_preferences` and returns a `job_id` and private `share_key`. |
 | `GET /report-jobs/{job_id}` | Polls the current stage, completed report, or failure code. |
 | `WS /ws/status/{job_id}` | Sends progress to older clients. |
 | `GET /api/history` and `POST /api/history` | List and save signed-in report history. |
 | `DELETE /api/history/{job_id}` | Deletes a signed-in user’s saved report. |
 | `GET /reports/{job_id}` | Reads a signed-in user’s saved report. |
+| `POST /api/report-sharing/{report_id}/{action}` | Checks, publishes or revokes an unlisted snapshot. |
+| `GET /s/{share_id}` | Serves a published snapshot with social preview metadata and noindex. |
 | `GET /api/tech-pulse/latest` | Returns the newest Supabase snapshot as `created_at` and `pulse_data`. |
 
 The job runner allows 15 minutes per report and retains its latest state for one hour after it ends. Polling can resume after a tab switch or a reload in the same tab. The [Render start command](Procfile) uses one worker because active jobs and temporary results live in process memory. A restart clears those jobs. Saved reports are stored separately.
 
 Status responses use the stages `search`, `profiling`, `selection`, `synthesis`, and `editing`. A failure returns a code the frontend can turn into reader-facing copy, such as `invalid_topic`, `no_articles`, `timed_out`, or `unavailable`. An unknown or expired job ID returns HTTP 404. [API implementation](backend_app.py)
+
+## Report sharing
+
+**Share report** publishes an unlisted copy of a finished report’s title and Markdown. Anyone with the random URL can read it. A report starts private. Clients that poll with the private `X-Report-Key` receive a proof of the finished text. The proof lets a guest publish after the job expires, as long as they can still open the report in that browser session. Older signed-in reports can be published from the owner’s saved history. Older guest reports need to be generated again to obtain a proof.
+
+Share records live in a separate table with access restricted to the backend. Turning a link off removes the public copy. Links stay active until turned off, so use **Turn off link** before clearing the originating guest session or removing the private report from history. External social apps can cache previews.
+
+Apply [the shared reports migration](supabase/migrations/20261204000000_shared_reports.sql) in Supabase, then deploy the backend on Render before deploying the frontend. Set `REPORT_SHARE_SITE_URL` when testing a different public website origin. It defaults to `https://www.heysignal.app`. The optional server-only `REPORT_SHARE_SIGNING_KEY` defaults to the Supabase service-role key for proof signing. Keep the configured key stable so saved guest proofs continue to work after redeploys.
 
 ## Run locally
 
