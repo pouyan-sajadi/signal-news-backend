@@ -5,8 +5,10 @@ import uuid
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime
+from hmac import compare_digest
 from app.core.process import process_news_backend, report_error
 from app.core.logger import logger
+from app.report_shares import router as share_router, report_share_proof, snapshot
 import uvicorn
 import json
 from typing import List, Dict, Any
@@ -24,6 +26,7 @@ supabase: Client = create_client(supabase_url, supabase_key)
 # --------------------
 
 app = FastAPI()
+app.include_router(share_router)
 
 origins_str = os.environ.get("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
 origins = [origin.strip().rstrip('/') for origin in origins_str.split(",")]
@@ -34,7 +37,7 @@ app.add_middleware(
     allow_origins=origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
+    allow_headers=["Content-Type", "Authorization", "X-Requested-With", "X-Report-Key"],
 )
 
 class NewsRequest(BaseModel):
@@ -50,6 +53,7 @@ class ReportJob:
     update: dict = field(default_factory=lambda: {"step": "search", "status": "running"})
     refined_topic: str | None = None
     websocket: WebSocket | None = None
+    share_key: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
 # The service runs with one worker. Keep a job's latest update independent of its WebSocket.
@@ -103,11 +107,11 @@ async def process_news(request: NewsRequest):
     task = asyncio.create_task(run_report_job(job_id, job, request))
     report_tasks.add(task)
     task.add_done_callback(report_tasks.discard)
-    return {"message": "Process started", "job_id": job_id}
+    return {"message": "Process started", "job_id": job_id, "share_key": job.share_key}
 
 
 @app.get("/report-jobs/{job_id}")
-async def get_report_job(job_id: str, response: Response):
+async def get_report_job(job_id: str, request: Request, response: Response):
     headers = {"Cache-Control": "no-store"}
     job = report_jobs.get(job_id)
     if job is None:
@@ -120,7 +124,13 @@ async def get_report_job(job_id: str, response: Response):
     if status == "error":
         return {"status": "error", "step": step, "code": update["code"]}
     if status == "completed" and step == "editing":
-        return {"status": "completed", "step": step, "data": update["data"]}
+        data = update["data"]
+        key = request.headers.get("X-Report-Key", "")
+        if compare_digest(key.encode(), job.share_key.encode()):
+            report = snapshot(data.get("refined_topic") or data.get("topic"), data["agent_details"].get("editing"))
+            if report:
+                data = {**data, "share_proof": report_share_proof(job_id, report)}
+        return {"status": "completed", "step": step, "data": data}
     return {"status": "running", "step": step, "refined_topic": job.refined_topic}
 
 
