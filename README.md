@@ -55,6 +55,7 @@ Create a `.env` file in the repository root.
 LLM_API_KEY=your-gateway-key
 LLM_BASE_URL=https://your-provider.example/v1
 LLM_MODEL=your-model-name
+# LLM_REASONING_EFFORT=medium # Optional
 SERPAPI_API_KEY=your-serpapi-key
 SUPABASE_URL=https://your-project.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=your-server-only-key
@@ -62,6 +63,8 @@ CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 ```
 
 The gateway must support `/chat/completions`. Set `CORS_ORIGINS` to the frontend’s exact origin in production. Keep the Supabase service-role key on the server.
+
+Set `LLM_REASONING_EFFORT` to a level supported by the selected model and gateway (for example, `low`, `medium`, or `high`). It controls reasoning effort for every model call in a report. Leave it unset or blank to use the provider's default. On Render, configure it under the backend service's **Environment** settings and save and deploy.
 
 Provision the `tech_pulses` and `user_report_history` tables in your Supabase project before using the snapshot and history routes. The history endpoints forward the signed-in user’s bearer token to Supabase. Configure row-level security on `user_report_history` so each user can read, insert, and delete their own rows.
 
